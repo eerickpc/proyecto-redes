@@ -1,13 +1,13 @@
 services:
   asterisk:
     build: .
-    container_name: asterisk
+    container_name: asterisk-pbx
     restart: unless-stopped
     ports:
       - "5060:5060/udp"
       - "5060:5060/tcp"
       - "10000-10020:10000-10020/udp"
     volumes:
-      - ./config/pjsip.conf:/etc/asterisk/pjsip.conf:ro
-      - ./config/extensions.conf:/etc/asterisk/extensions.conf:ro
-      - ./config/rtp.conf:/etc/asterisk/rtp.conf:ro
+      - ./config/pjsip.conf/pjsip.conf:/etc/asterisk/pjsip.conf:ro
+      - ./config/extension.conf/extension.conf:/etc/asterisk/extensions.conf:ro
+      - ./config/rtp.conf/rtp.conf:/etc/asterisk/rtp.conf:ro

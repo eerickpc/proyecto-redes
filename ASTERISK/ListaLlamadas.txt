@@ -1,0 +1,7 @@
+Patrón / Número,Tipo,Destino / Función,Regla de marcado
+101,Extensión interna,Soporte,"Timbra 25 segundos; si no responde, reproduce aviso y cuelga."
+102,Extensión interna,Administración,"Timbra 25 segundos; si no responde, reproduce aviso y cuelga."
+103,Extensión interna,Sistemas,"Timbra 25 segundos; si no responde, reproduce aviso y cuelga."
+200,Grupo de timbrado,Todas las extensiones,"Marca simultáneamente a 101, 102 y 103 durante 25 segundos."
+*43,Código de servicio,Prueba de eco,Contesta y devuelve el audio del micrófono para validar RTP bidireccional.
+999,Código de servicio,Prueba de conectividad,Contesta y reproduce el mensaje de voz hello-world.
