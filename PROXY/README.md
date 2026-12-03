@@ -1,19 +1,46 @@
 # Proxy inverso con balanceo de carga
 
-Nginx como proxy inverso que reparte las peticiones entre N réplicas de un backend,
-escalado 2 → 10 → 3, monitoreo con Portainer y pruebas de carga con Apache Benchmark.
+Nginx funciona como proxy inverso: recibe todas las peticiones y las reparte por turnos
+(round-robin) entre varias réplicas de un backend. Las réplicas se escalan con un comando
+(2 → 10 → 3), se monitorean con **Portainer** y se someten a tráfico pesado con
+**Apache Benchmark (ab)**.
 
-| Guía | Archivo de despliegue | Uso |
-|---|---|---|
-| [Una sola máquina](README-una-maquina.md) | [docker-compose.yml](docker-compose.yml) | Pruebas en una computadora |
-| [Varias computadoras](README-varias-maquinas.md) | [stack.yml](stack.yml) | Demo final: réplicas en al menos dos equipos físicos |
-| [Comandos esenciales](COMANDOS.md) | [stack.yml](stack.yml) | Solo los comandos para montarlo en dos equipos |
-| [Laboratorio simulado](README-laboratorio-simulado.md) | [stack.yml](stack.yml) | Probar la versión de varias máquinas con una sola PC (dos equipos simulados con Docker-in-Docker) |
+## Archivos
 
-Archivos compartidos por ambas versiones:
-
-| Archivo | Descripción |
+| Archivo | Qué es |
 |---|---|
-| [nginx/nginx.conf](nginx/nginx.conf) | Configuración del proxy inverso / balanceador |
-| [backend/app.py](backend/app.py) | Aplicación replicada; responde con su ID de instancia |
-| [scripts/distribucion.sh](scripts/distribucion.sh) | Cuenta qué réplica atendió cada petición |
+| `docker-compose.yml` | Versión de **una PC**: Nginx + 2 backends + Portainer |
+| [`dos-pcs/`](dos-pcs/) | Versión de **dos PCs físicas** (ver su [README](dos-pcs/README.md)) |
+| `nginx/nginx.conf` | Configuración del proxy inverso; detecta solo las réplicas nuevas o eliminadas |
+| `backend/app.py` | Backend en Python; cada respuesta dice qué réplica y qué PC la atendió |
+| `scripts/distribucion.sh` | Hace N peticiones y cuenta cuántas atendió cada réplica |
+
+### Rutas del backend
+
+| Ruta | Respuesta |
+|---|---|
+| `/` | Página con la réplica que respondió (cada una con su color) |
+| `/api` | Lo mismo en JSON: instancia, nodo, IP, peticiones atendidas |
+| `/cpu?n=50000` | Calcula 50 000 hashes SHA-256 antes de responder (carga pesada de CPU) |
+| `/health` | Responde `ok` |
+
+## Una PC
+
+En WSL, dentro de `PROXY`, con Docker Desktop abierto:
+
+```bash
+docker compose up -d                                   # Nginx + 2 backends + Portainer
+docker compose up -d --scale backend=10                # escalar a 10
+ab -n 5000 -c 200 -k -s 60 "http://localhost:8081/cpu?n=50000"
+bash scripts/distribucion.sh localhost:8081 1000
+docker stats --no-stream
+docker compose down
+```
+
+- App: `http://localhost:8081` (al recargar cambia la réplica que responde)
+- Portainer: `https://localhost:9443` (con **https**)
+- `ab` se instala con `sudo apt install -y apache2-utils`
+
+## Dos PCs
+
+Ver **[dos-pcs/README.md](dos-pcs/README.md)**.

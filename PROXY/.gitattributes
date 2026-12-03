@@ -1,0 +1,4 @@
+# Los scripts deben tener fin de línea LF aunque se clonen en Windows (si no, bash falla)
+*.sh text eol=lf
+*.conf text eol=lf
+*.yml text eol=lf

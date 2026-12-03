@@ -1,0 +1,28 @@
+# PROXY PRINCIPAL: solo en la PC A.
+# Recibe a los clientes en el puerto 8081 y reparte entre el nodo de la PC A y el de la PC B.
+# Antes de levantarlo, poner la IP de la PC B en nginx-principal.conf.
+#   docker compose -f principal.yml up -d
+name: principal
+
+services:
+  nginx:
+    image: nginx:1.28-alpine
+    ports:
+      - "8081:80"
+    volumes:
+      - ./nginx-principal.conf:/etc/nginx/nginx.conf:ro
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    restart: unless-stopped
+
+  portainer:
+    image: portainer/portainer-ce:lts
+    ports:
+      - "9443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    restart: unless-stopped
+
+volumes:
+  portainer_data:
