@@ -3,24 +3,15 @@ services:
     build: .
     container_name: mailserver
     hostname: mail
-    domainname: ${MAIL_DOMAIN}
-    restart: unless-stopped
     env_file: .env
     ports:
-      - "25:25"     # MTA  (SMTP entre servidores)
-      - "587:587"   # MSA  (submission, STARTTLS + auth)
-      - "143:143"   # IMAP (STARTTLS)
-      - "993:993"   # IMAPS
-    volumes:
-      - mail_home:/home
-      - mail_ssl:/etc/ssl/mail
-    networks:
-      - mailnet
+      - "25:25"
+      - "587:587"
+      - "993:993"
 
   webmail:
     image: roundcube/roundcubemail:latest
     container_name: webmail
-    restart: unless-stopped
     depends_on:
       - mailserver
     environment:
@@ -29,20 +20,7 @@ services:
       ROUNDCUBEMAIL_SMTP_SERVER: tls://mailserver
       ROUNDCUBEMAIL_SMTP_PORT: 587
       ROUNDCUBEMAIL_USERNAME_DOMAIN: ${MAIL_DOMAIN}
-      ROUNDCUBEMAIL_DB_TYPE: sqlite
-      ROUNDCUBEMAIL_SKIN: elastic
     ports:
       - "8080:80"
     volumes:
       - ./config/roundcube.php:/var/roundcube/config/custom.php:ro
-      - webmail_db:/var/roundcube/db
-    networks:
-      - mailnet
-
-volumes:
-  mail_home:
-  mail_ssl:
-  webmail_db:
-
-networks:
-  mailnet:
