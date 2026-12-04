@@ -10,7 +10,8 @@ N="${2:-30}"
 echo "== $N peticiones a http://$HOST/api"
 for _ in $(seq "$N"); do
   R="$(curl -s "http://$HOST/api")"
-  INST="$(grep -o '"instancia": "[^"]*"' <<<"$R" | cut -d'"' -f4)"
-  NODO="$(grep -o '"nodo": "[^"]*"' <<<"$R" | cut -d'"' -f4)"
+  INST="$(grep -o '"contenedor": "[^"]*"' <<<"$R" | cut -d'"' -f4 || true)"
+  [ -n "$INST" ] || INST="$(grep -o '"instancia": "[^"]*"' <<<"$R" | cut -d'"' -f4 || true)"
+  NODO="$(grep -o '"nodo": "[^"]*"' <<<"$R" | cut -d'"' -f4 || true)"
   echo "$INST ($NODO)"
 done | sort | uniq -c | sort -rn | awk '{printf "  %4d peticiones -> %s %s\n", $1, $2, $3}'

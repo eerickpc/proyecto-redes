@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Panel del balanceo</title>
+<!--
+  Panel en vivo del proxy inverso. Lo sirve el mismo Nginx en /panel/.
+  Cada 1.5 s hace varias peticiones a /stats a través del proxy; como Nginx las reparte
+  por turnos, van llegando respuestas de todas las réplicas de todas las PCs.
+  Cada réplica dice su nombre, su PC, cuántas peticiones lleva y su CPU/memoria.
+  /nginx_status da el total de peticiones que pasan por el proxy.
+-->
+<style>
+  :root {
+    --bg: #0f172a; --card: #1e293b; --card2: #273449; --text: #e2e8f0; --muted: #94a3b8;
+    --line: #334155; --ok: #22c55e; --warn: #f59e0b; --bad: #ef4444; --accent: #38bdf8;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { padding: 16px 20px; border-bottom: 1px solid var(--line);
+           display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  main { padding: 16px 20px; max-width: 1400px; margin: 0 auto; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi { background: var(--card); border-radius: 10px; padding: 12px 14px; }
+  .kpi .v { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .kpi .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .chart { background: var(--card); border-radius: 10px; padding: 12px 14px; margin-bottom: 16px; }
+  .chart svg { width: 100%; height: 90px; display: block; }
+  .flow { text-align: center; color: var(--muted); margin: 4px 0 12px; font-size: 13px; }
+  .flow b { color: var(--accent); }
+  .pcs { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; }
+  .pc { background: var(--card); border-radius: 12px; padding: 14px; border-top: 4px solid var(--hue); }
+  .pc h2 { margin: 0 0 2px; font-size: 18px; color: var(--hue); }
+  .pc .sub { margin-bottom: 10px; }
+  .share { height: 8px; background: var(--card2); border-radius: 4px; overflow: hidden; margin-bottom: 12px; }
+  .share > div { height: 100%; background: var(--hue); transition: width .6s; }
+  .backends { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .be { background: var(--card2); border-radius: 8px; padding: 10px; border-left: 4px solid var(--ok); }
+  .be.stale { opacity: .45; border-left-color: var(--bad); }
+  .be .n { font-weight: 700; font-size: 15px; }
+  .be .id { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
+  .row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; color: var(--muted); }
+  .row b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; background: #0b1220; border-radius: 3px; overflow: hidden; margin-top: 3px; }
+  .bar > div { height: 100%; transition: width .6s; }
+  .empty { color: var(--muted); padding: 30px; text-align: center; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+  .dot.off { background: var(--bad); }
+  @media (max-width: 600px) { header, main { padding-left: 16px; padding-right: 16px; } }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Panel del balanceo</h1>
+    <div class="sub">Réplicas del backend por PC, tráfico y recursos en vivo</div>
+  </div>
+  <div class="sub"><span class="dot" id="estado"></span><span id="actualizado">conectando…</span></div>
+</header>
+
+<main>
+  <div class="kpis">
+    <div class="kpi"><div class="v" id="k-rps">–</div><div class="l">Peticiones/s (proxy)</div></div>
+    <div class="kpi"><div class="v" id="k-con">–</div><div class="l">Conexiones activas</div></div>
+    <div class="kpi"><div class="v" id="k-pcs">–</div><div class="l">PCs</div></div>
+    <div class="kpi"><div class="v" id="k-be">–</div><div class="l">Backends</div></div>
+    <div class="kpi"><div class="v" id="k-total">–</div><div class="l">Peticiones atendidas</div></div>
+  </div>
+
+  <div class="chart">
+    <div class="sub">Peticiones por segundo que pasan por el proxy (último minuto)</div>
+    <svg viewBox="0 0 600 90" preserveAspectRatio="none" id="grafica"></svg>
+  </div>
+
+  <div class="flow">Cliente → <b>Nginx</b> (proxy inverso) → reparte por turnos entre las PCs → cada PC reparte entre sus backends</div>
+
+  <div class="pcs" id="pcs"><div class="empty">Esperando respuestas de los backends…</div></div>
+</main>
+
+<script>
+const INTERVALO = 1500;     // ms entre rondas
+const OLVIDAR = 20000;      // ms sin respuesta para quitar una réplica (se escaló hacia abajo)
+const VIEJO = 8000;         // ms sin respuesta para marcarla en rojo
+
+const backends = new Map(); // "pc|contenedor" -> datos
+let nginxPrev = null;       // {t, req}
+const historia = [];        // peticiones/s del proxy
+
+const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
+const fmt = n => n == null ? "–" : n.toLocaleString("es-MX");
+
+async function pedir(url, ms) {
+  const c = new AbortController();
+  const t = setTimeout(() => c.abort(), ms);
+  try { const r = await fetch(url, { cache: "no-store", signal: c.signal }); return r.ok ? r : null; }
+  catch { return null; } finally { clearTimeout(t); }
+}
+
+async function ronda() {
+  // Más peticiones que réplicas conocidas para que el round-robin pase por todas.
+  const n = Math.max(12, backends.size * 3);
+  const resp = await Promise.all(Array.from({ length: n }, (_, i) =>
+    pedir(`../stats?r=${Date.now()}-${i}`, 8000).then(r => r && r.json()).catch(() => null)));
+  const ahora = Date.now();
+  let ok = 0;
+  for (const d of resp) {
+    if (!d) continue;
+    ok++;
+    const k = d.nodo + "|" + d.contenedor;
+    const b = backends.get(k);
+    if (b && d.peticiones_atendidas >= b.pet && ahora - b.visto > 300) {
+      const rps = (d.peticiones_atendidas - b.pet) / ((ahora - b.visto) / 1000);
+      b.rps = b.rps == null ? rps : b.rps * 0.4 + rps * 0.6;   // suavizado
+    }
+    if (!b || ahora - b.visto > 300 || d.peticiones_atendidas >= b.pet) {
+      backends.set(k, { ...d, pet: d.peticiones_atendidas, visto: ahora, rps: b ? b.rps : null });
+    }
+  }
+  for (const [k, b] of backends) if (ahora - b.visto > OLVIDAR) backends.delete(k);
+
+  // Total del proxy (stub_status). Se restan las peticiones que hace este panel.
+  const st = await pedir("../nginx_status", 4000);
+  let con = null;
+  if (st) {
+    const txt = await st.text();
+    const m = txt.match(/\n\s*(\d+)\s+(\d+)\s+(\d+)/);
+    con = +(txt.match(/Active connections:\s*(\d+)/) || [])[1];
+    if (m) {
+      const req = +m[3];
+      if (nginxPrev) {
+        const seg = (ahora - nginxPrev.t) / 1000;
+        historia.push(Math.max(0, (req - nginxPrev.req - n - 1) / seg));
+        if (historia.length > 60000 / INTERVALO) historia.shift();
+      }
+      nginxPrev = { t: ahora, req };
+    }
+  }
+  dibujar(ahora, ok > 0, con);
+}
+
+function dibujar(ahora, conectado, con) {
+  document.getElementById("estado").className = "dot" + (conectado ? "" : " off");
+  document.getElementById("actualizado").textContent =
+    (conectado ? "en vivo · " : "sin respuesta · ") + new Date(ahora).toLocaleTimeString("es-MX");
+
+  const pcs = new Map();
+  for (const b of backends.values()) {
+    if (!pcs.has(b.nodo)) pcs.set(b.nodo, []);
+    pcs.get(b.nodo).push(b);
+  }
+  const total = [...backends.values()].reduce((s, b) => s + b.peticiones_atendidas, 0);
+  document.getElementById("k-rps").textContent = historia.length ? fmt(Math.round(historia.at(-1))) : "–";
+  document.getElementById("k-con").textContent = fmt(con);
+  document.getElementById("k-pcs").textContent = pcs.size;
+  document.getElementById("k-be").textContent = backends.size;
+  document.getElementById("k-total").textContent = fmt(total);
+
+  // Gráfica de peticiones/s
+  const svg = document.getElementById("grafica");
+  const max = Math.max(10, ...historia);
+  const paso = 600 / Math.max(1, 60000 / INTERVALO - 1);
+  const pts = historia.map((v, i) => `${(i * paso).toFixed(1)},${(88 - v / max * 80).toFixed(1)}`).join(" ");
+  svg.innerHTML = `<text x="4" y="12" fill="#94a3b8" font-size="11">${fmt(Math.round(max))}/s</text>` +
+    (pts ? `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" vector-effect="non-scaling-stroke"/>` : "");
+
+  // Una tarjeta por PC, con sus backends
+  const cont = document.getElementById("pcs");
+  if (!pcs.size) { cont.innerHTML = '<div class="empty">Esperando respuestas de los backends…</div>'; return; }
+  const rpsTotal = [...backends.values()].reduce((s, b) => s + (b.rps || 0), 0);
+  cont.innerHTML = [...pcs.entries()].sort().map(([pc, lista]) => {
+    lista.sort((a, b) => a.contenedor.localeCompare(b.contenedor, "es", { numeric: true }));
+    const rpsPc = lista.reduce((s, b) => s + (b.rps || 0), 0);
+    const pct = rpsTotal > 0 ? rpsPc / rpsTotal * 100 : 0;
+    return `<section class="pc" style="--hue:hsl(${hue(pc)},70%,60%)">
+      <h2>${pc}</h2>
+      <div class="sub">${lista.length} backend${lista.length > 1 ? "s" : ""} · ${rpsPc.toFixed(1)} pet/s · ${pct.toFixed(0)} % del tráfico</div>
+      <div class="share"><div style="width:${pct}%"></div></div>
+      <div class="backends">${lista.map(b => tarjeta(b, ahora)).join("")}</div>
+    </section>`;
+  }).join("");
+}
+
+function barra(valor, max, color) {
+  const p = Math.min(100, max ? valor / max * 100 : 0);
+  return `<div class="bar"><div style="width:${p}%;background:${color}"></div></div>`;
+}
+
+function tarjeta(b, ahora) {
+  const cpuMax = b.cpu_limite_pct || 100;
+  const cpuColor = b.cpu_pct > cpuMax * 0.8 ? "var(--bad)" : b.cpu_pct > cpuMax * 0.4 ? "var(--warn)" : "var(--ok)";
+  return `<div class="be${ahora - b.visto > VIEJO ? " stale" : ""}">
+    <div class="n">${b.replica}</div>
+    <div class="id">${b.contenedor} · ${b.instancia.slice(0, 12)}</div>
+    <div class="id">${b.ip}</div>
+    <div class="row"><span>Peticiones</span><b>${fmt(b.peticiones_atendidas)}</b></div>
+    <div class="row"><span>Pet/s</span><b>${b.rps == null ? "–" : b.rps.toFixed(1)}</b></div>
+    <div class="row"><span>CPU</span><b>${b.cpu_pct ?? "–"} % / ${cpuMax} %</b></div>
+    ${barra(b.cpu_pct || 0, cpuMax, cpuColor)}
+    <div class="row"><span>Memoria</span><b>${b.mem_mb ?? "–"} / ${b.mem_limite_mb ?? "–"} MB</b></div>
+    ${barra(b.mem_mb || 0, b.mem_limite_mb || 256, "var(--accent)")}
+  </div>`;
+}
+
+async function ciclo() { await ronda(); setTimeout(ciclo, INTERVALO); }
+ciclo();
+</script>
+</body>
+</html>

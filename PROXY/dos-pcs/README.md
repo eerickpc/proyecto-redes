@@ -76,6 +76,9 @@ bash ../scripts/distribucion.sh localhost:8081 20        # aparecen equipo-a y e
 
 App: `http://localhost:8081` en la PC A, o `http://<IP_A>:8081` desde otra PC.
 
+Panel en vivo con las dos PCs, sus backends, el tráfico y la CPU/memoria de cada uno:
+`http://localhost:8081/panel/`.
+
 ### 5. Escalar 2 → 10 → 3
 
 | Total | PC A | PC B |
