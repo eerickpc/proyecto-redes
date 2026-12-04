@@ -13,7 +13,11 @@ services:
       - ./nginx-principal.conf:/etc/nginx/nginx.conf:ro
       - ../panel:/usr/share/nginx/html/panel:ro
     extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - "pc-a:host-gateway"          # IP de esta misma PC (PC A) vista desde el contenedor
+    sysctls:
+      # Docker Desktop también le da a pc-a una IPv6 que no funciona; sin IPv6, Nginx solo usa
+      # la IPv4 (si no, esa IPv6 cuenta como un tercer destino que siempre falla).
+      net.ipv6.conf.all.disable_ipv6: 1
     restart: unless-stopped
 
   portainer:

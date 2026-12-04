@@ -7,7 +7,7 @@
 <!--
   Panel en vivo del proxy inverso. Lo sirve el mismo Nginx en /panel/.
   Cada 1.5 s hace varias peticiones a /stats a través del proxy; como Nginx las reparte
-  por turnos, van llegando respuestas de todas las réplicas de todas las PCs.
+  entre las PCs y sus réplicas, van llegando respuestas de todas.
   Cada réplica dice su nombre, su PC, cuántas peticiones lleva y su CPU/memoria.
   /nginx_status da el total de peticiones que pasan por el proxy.
 -->
@@ -40,7 +40,8 @@
   .share > div { height: 100%; background: var(--hue); transition: width .6s; }
   .backends { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
   .be { background: var(--card2); border-radius: 8px; padding: 10px; border-left: 4px solid var(--ok); }
-  .be.stale { opacity: .45; border-left-color: var(--bad); }
+  .be.stale { opacity: .6; border-left-color: var(--warn); }
+  .tag { font-size: 11px; color: var(--warn); font-weight: 600; margin-left: 6px; }
   .be .n { font-weight: 700; font-size: 15px; }
   .be .id { color: var(--muted); font-size: 11px; font-family: ui-monospace, Consolas, monospace; }
   .row { display: flex; justify-content: space-between; font-size: 12px; margin-top: 6px; color: var(--muted); }
@@ -72,23 +73,25 @@
   </div>
 
   <div class="chart">
-    <div class="sub">Peticiones por segundo que pasan por el proxy (último minuto)</div>
+    <div class="sub" style="display:flex;justify-content:space-between"><span>Peticiones por segundo que pasan por el proxy (último minuto)</span><span id="g-max"></span></div>
     <svg viewBox="0 0 600 90" preserveAspectRatio="none" id="grafica"></svg>
   </div>
 
-  <div class="flow">Cliente → <b>Nginx</b> (proxy inverso) → reparte por turnos entre las PCs → cada PC reparte entre sus backends</div>
+  <div class="flow">Cliente → <b>Nginx principal</b> (proxy inverso) → reparte entre las PCs según su ocupación → cada PC reparte por turnos entre sus backends</div>
 
   <div class="pcs" id="pcs"><div class="empty">Esperando respuestas de los backends…</div></div>
 </main>
 
 <script>
 const INTERVALO = 1500;     // ms entre rondas
-const OLVIDAR = 20000;      // ms sin respuesta para quitar una réplica (se escaló hacia abajo)
-const VIEJO = 8000;         // ms sin respuesta para marcarla en rojo
+const OLVIDAR = 30000;      // ms sin respuesta para quitar una réplica (se escaló hacia abajo o se cayó)
+const VIEJO = 10000;        // ms sin respuesta para marcarla como "ocupado" (saturada, su cola tarda en atender al panel)
 
 const backends = new Map(); // "pc|contenedor" -> datos
 let nginxPrev = null;       // {t, req}
-const historia = [];        // peticiones/s del proxy
+const historia = [];        // [{t, v}] peticiones/s del proxy, último minuto
+let propias = 0;            // peticiones que hace este panel (se restan del total del proxy)
+let conActivas = null;
 
 const hue = s => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h % 360; };
 const fmt = n => n == null ? "–" : n.toLocaleString("es-MX");
@@ -103,8 +106,9 @@ async function pedir(url, ms) {
 async function ronda() {
   // Más peticiones que réplicas conocidas para que el round-robin pase por todas.
   const n = Math.max(12, backends.size * 3);
+  propias += n;
   const resp = await Promise.all(Array.from({ length: n }, (_, i) =>
-    pedir(`../stats?r=${Date.now()}-${i}`, 8000).then(r => r && r.json()).catch(() => null)));
+    pedir(`../stats?r=${Date.now()}-${i}`, 15000).then(r => r && r.json()).catch(() => null)));
   const ahora = Date.now();
   let ok = 0;
   for (const d of resp) {
@@ -113,36 +117,57 @@ async function ronda() {
     const k = d.nodo + "|" + d.contenedor;
     const b = backends.get(k);
     if (b && d.peticiones_atendidas >= b.pet && ahora - b.visto > 300) {
+      b.acum += d.peticiones_atendidas - b.pet;                 // atendidas desde que se abrió el panel
       const rps = (d.peticiones_atendidas - b.pet) / ((ahora - b.visto) / 1000);
       b.rps = b.rps == null ? rps : b.rps * 0.4 + rps * 0.6;   // suavizado
     }
     if (!b || ahora - b.visto > 300 || d.peticiones_atendidas >= b.pet) {
-      backends.set(k, { ...d, pet: d.peticiones_atendidas, visto: ahora, rps: b ? b.rps : null });
+      backends.set(k, { ...d, pet: d.peticiones_atendidas, visto: ahora, rps: b ? b.rps : null, acum: b ? b.acum : 0 });
     }
   }
   for (const [k, b] of backends) if (ahora - b.visto > OLVIDAR) backends.delete(k);
 
-  // Total del proxy (stub_status). Se restan las peticiones que hace este panel.
-  const st = await pedir("../nginx_status", 4000);
-  let con = null;
+  dibujar(ahora, ok > 0);
+}
+
+// Tráfico total del proxy (stub_status) cada segundo, aparte de las rondas a los backends:
+// bajo carga esas rondas tardan varios segundos y la gráfica se quedaría sin puntos.
+async function trafico() {
+  const st = await pedir("../nginx_status", 3000);
+  propias += 1;
+  const ahora = Date.now();
   if (st) {
     const txt = await st.text();
     const m = txt.match(/\n\s*(\d+)\s+(\d+)\s+(\d+)/);
-    con = +(txt.match(/Active connections:\s*(\d+)/) || [])[1];
+    conActivas = +(txt.match(/Active connections:\s*(\d+)/) || [])[1];
     if (m) {
       const req = +m[3];
       if (nginxPrev) {
         const seg = (ahora - nginxPrev.t) / 1000;
-        historia.push(Math.max(0, (req - nginxPrev.req - n - 1) / seg));
-        if (historia.length > 60000 / INTERVALO) historia.shift();
+        historia.push({ t: ahora, v: Math.max(0, (req - nginxPrev.req - (propias - nginxPrev.propias)) / seg) });
+        while (historia.length && ahora - historia[0].t > 60000) historia.shift();
       }
-      nginxPrev = { t: ahora, req };
+      nginxPrev = { t: ahora, req, propias };
     }
   }
-  dibujar(ahora, ok > 0, con);
+  grafica(ahora);
+  setTimeout(trafico, 1000);
 }
 
-function dibujar(ahora, conectado, con) {
+function grafica(ahora) {
+  document.getElementById("k-rps").textContent = historia.length ? fmt(Math.round(historia.at(-1).v)) : "–";
+  document.getElementById("k-con").textContent = fmt(conActivas);
+  const svg = document.getElementById("grafica");
+  const max = Math.max(10, ...historia.map(h => h.v));
+  const x = t => (600 - (ahora - t) / 60000 * 600).toFixed(1);     // eje x = últimos 60 s
+  const y = v => (88 - v / max * 70).toFixed(1);                    // deja arriba espacio para la etiqueta
+  const pts = historia.map(h => `${x(h.t)},${y(h.v)}`).join(" ");
+  svg.innerHTML = `<line x1="0" x2="600" y1="18" y2="18" stroke="#334155" stroke-dasharray="3 4" vector-effect="non-scaling-stroke"/>` +
+    (pts ? `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" vector-effect="non-scaling-stroke"/>` : "");
+  document.getElementById("g-max").textContent = `máx. ${fmt(Math.round(max))} pet/s`;
+}
+
+function dibujar(ahora, conectado) {
   document.getElementById("estado").className = "dot" + (conectado ? "" : " off");
   document.getElementById("actualizado").textContent =
     (conectado ? "en vivo · " : "sin respuesta · ") + new Date(ahora).toLocaleTimeString("es-MX");
@@ -153,31 +178,24 @@ function dibujar(ahora, conectado, con) {
     pcs.get(b.nodo).push(b);
   }
   const total = [...backends.values()].reduce((s, b) => s + b.peticiones_atendidas, 0);
-  document.getElementById("k-rps").textContent = historia.length ? fmt(Math.round(historia.at(-1))) : "–";
-  document.getElementById("k-con").textContent = fmt(con);
   document.getElementById("k-pcs").textContent = pcs.size;
   document.getElementById("k-be").textContent = backends.size;
   document.getElementById("k-total").textContent = fmt(total);
 
-  // Gráfica de peticiones/s
-  const svg = document.getElementById("grafica");
-  const max = Math.max(10, ...historia);
-  const paso = 600 / Math.max(1, 60000 / INTERVALO - 1);
-  const pts = historia.map((v, i) => `${(i * paso).toFixed(1)},${(88 - v / max * 80).toFixed(1)}`).join(" ");
-  svg.innerHTML = `<text x="4" y="12" fill="#94a3b8" font-size="11">${fmt(Math.round(max))}/s</text>` +
-    (pts ? `<polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2" vector-effect="non-scaling-stroke"/>` : "");
-
   // Una tarjeta por PC, con sus backends
   const cont = document.getElementById("pcs");
   if (!pcs.size) { cont.innerHTML = '<div class="empty">Esperando respuestas de los backends…</div>'; return; }
-  const rpsTotal = [...backends.values()].reduce((s, b) => s + (b.rps || 0), 0);
+  // % del tráfico = peticiones atendidas desde que se abrió el panel (no el contador total del
+  // contenedor, que se reinicia al recrearlo y mezclaría pruebas anteriores).
+  const acumTotal = [...backends.values()].reduce((s, b) => s + b.acum, 0);
   cont.innerHTML = [...pcs.entries()].sort().map(([pc, lista]) => {
     lista.sort((a, b) => a.contenedor.localeCompare(b.contenedor, "es", { numeric: true }));
     const rpsPc = lista.reduce((s, b) => s + (b.rps || 0), 0);
-    const pct = rpsTotal > 0 ? rpsPc / rpsTotal * 100 : 0;
+    const acumPc = lista.reduce((s, b) => s + b.acum, 0);
+    const pct = acumTotal > 0 ? acumPc / acumTotal * 100 : 0;
     return `<section class="pc" style="--hue:hsl(${hue(pc)},70%,60%)">
       <h2>${pc}</h2>
-      <div class="sub">${lista.length} backend${lista.length > 1 ? "s" : ""} · ${rpsPc.toFixed(1)} pet/s · ${pct.toFixed(0)} % del tráfico</div>
+      <div class="sub">${lista.length} backend${lista.length > 1 ? "s" : ""} · ${rpsPc.toFixed(1)} pet/s · ${fmt(acumPc)} peticiones (${pct.toFixed(0)} %) desde que se abrió el panel</div>
       <div class="share"><div style="width:${pct}%"></div></div>
       <div class="backends">${lista.map(b => tarjeta(b, ahora)).join("")}</div>
     </section>`;
@@ -191,15 +209,16 @@ function barra(valor, max, color) {
 
 function tarjeta(b, ahora) {
   const cpuMax = b.cpu_limite_pct || 100;
-  const cpuColor = b.cpu_pct > cpuMax * 0.8 ? "var(--bad)" : b.cpu_pct > cpuMax * 0.4 ? "var(--warn)" : "var(--ok)";
+  const cpu = b.cpu_pct == null ? null : Math.min(b.cpu_pct, cpuMax);   // nunca arriba del límite del contenedor
+  const cpuColor = cpu > cpuMax * 0.8 ? "var(--bad)" : cpu > cpuMax * 0.4 ? "var(--warn)" : "var(--ok)";
   return `<div class="be${ahora - b.visto > VIEJO ? " stale" : ""}">
-    <div class="n">${b.replica}</div>
+    <div class="n">${b.replica}${ahora - b.visto > VIEJO ? '<span class="tag">ocupado</span>' : ""}</div>
     <div class="id">${b.contenedor} · ${b.instancia.slice(0, 12)}</div>
     <div class="id">${b.ip}</div>
     <div class="row"><span>Peticiones</span><b>${fmt(b.peticiones_atendidas)}</b></div>
     <div class="row"><span>Pet/s</span><b>${b.rps == null ? "–" : b.rps.toFixed(1)}</b></div>
-    <div class="row"><span>CPU</span><b>${b.cpu_pct ?? "–"} % / ${cpuMax} %</b></div>
-    ${barra(b.cpu_pct || 0, cpuMax, cpuColor)}
+    <div class="row"><span>CPU</span><b>${cpu ?? "–"} % / ${cpuMax} %</b></div>
+    ${barra(cpu || 0, cpuMax, cpuColor)}
     <div class="row"><span>Memoria</span><b>${b.mem_mb ?? "–"} / ${b.mem_limite_mb ?? "–"} MB</b></div>
     ${barra(b.mem_mb || 0, b.mem_limite_mb || 256, "var(--accent)")}
   </div>`;
@@ -207,6 +226,7 @@ function tarjeta(b, ahora) {
 
 async function ciclo() { await ronda(); setTimeout(ciclo, INTERVALO); }
 ciclo();
+trafico();
 </script>
 </body>
 </html>

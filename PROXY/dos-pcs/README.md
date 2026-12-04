@@ -1,7 +1,9 @@
 # Proxy inverso en dos PCs físicas (Docker Desktop + docker compose)
 
 Cada PC corre sus propias réplicas del backend con `docker compose`. La **PC A** (servidor)
-tiene además el Nginx principal, que reparte las peticiones entre la PC A y la PC B por la red.
+tiene además el Nginx principal, que reparte las peticiones entre la PC A y la PC B por la red
+**según su ocupación** (`least_conn`): cada petición va a la PC con menos peticiones en curso, así
+que si una PC se satura, la otra recibe más.
 No hace falta Swarm ni cambiar la configuración de WSL: solo Docker Desktop en las dos PCs.
 
 ```text
@@ -22,7 +24,7 @@ No hace falta Swarm ni cambiar la configuración de WSL: solo Docker Desktop en 
 |---|---|---|
 | `nodo.yml` | PC A y PC B | Backends + un Nginx local que los balancea (puerto **8082**) + agente de Portainer (**9001**). El nombre de la PC se pasa con `NODE_NAME` |
 | `principal.yml` | Solo PC A | Nginx principal (puerto **8081**) + Portainer (**9443**) |
-| `nginx-principal.conf` | Solo PC A | Lista de PCs a las que reparte el Nginx principal; aquí va la **IP de la PC B** |
+| `nginx-principal.conf` | Solo PC A | Lista de PCs a las que reparte el Nginx principal (por ocupación, `least_conn`); aquí va la **IP de la PC B** |
 
 `nodo.yml` reutiliza `../nginx/nginx.conf` y `../backend/app.py`, los mismos de la versión de una PC.
 
@@ -69,7 +71,7 @@ curl http://<IP_B>:8082/api        # debe responder "nodo": "equipo-b"
 ### 4. PC A: poner la IP de la PC B y levantar el proxy principal
 
 ```bash
-sed -i 's/192.168.1.51/<IP_B>/' nginx-principal.conf
+sed -i -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:8082/<IP_B>:8082/' nginx-principal.conf   # cambia la IP que haya por la de la PC B
 docker compose -f principal.yml up -d
 bash ../scripts/distribucion.sh localhost:8081 20        # aparecen equipo-a y equipo-b
 ```

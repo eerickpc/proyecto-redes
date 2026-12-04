@@ -87,14 +87,22 @@ _cpu = 0.0
 
 
 def _medir_cpu():
-    """Cada segundo calcula cuánto CPU usó el contenedor (100 % = un núcleo completo)."""
+    """Calcula cuánto CPU usó el contenedor (100 % = un núcleo completo) en los últimos 3 s.
+    Bajo carga este hilo compite con los que calculan hashes y a veces lee el reloj y el
+    contador con retraso; promediar 3 s y no pasar del límite del contenedor evita picos falsos."""
     global _cpu
-    t0, u0 = time.time(), _cpu_usec()
+    muestras = [(time.monotonic(), _cpu_usec())]
     while True:
         time.sleep(1)
-        t1, u1 = time.time(), _cpu_usec()
-        _cpu = (u1 - u0) / 1e6 / (t1 - t0) * 100
-        t0, u0 = t1, u1
+        uso = _cpu_usec()
+        muestras.append((time.monotonic(), uso))
+        muestras = muestras[-4:]                      # ventana de 3 s
+        (t0, u0), (t1, u1) = muestras[0], muestras[-1]
+        cpu = (u1 - u0) / 1e6 / (t1 - t0) * 100
+        limite = _leer("/sys/fs/cgroup/cpu.max").split()
+        if limite and limite[0] != "max":
+            cpu = min(cpu, int(limite[0]) / int(limite[1]) * 100)
+        _cpu = cpu
 
 
 def recursos():
