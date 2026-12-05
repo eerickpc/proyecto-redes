@@ -73,7 +73,7 @@ curl http://<IP_B>:8082/api        # debe responder "nodo": "equipo-b"
 ```bash
 sed -i -E 's/[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:8082/<IP_B>:8082/' nginx-principal.conf   # cambia la IP que haya por la de la PC B
 docker compose -f principal.yml up -d
-bash ../scripts/distribucion.sh localhost:8081 20        # aparecen equipo-a y equipo-b
+for i in $(seq 6); do curl -s localhost:8081; echo; done   # deben aparecer equipo-a y equipo-b
 ```
 
 App: `http://localhost:8081` en la PC A, o `http://<IP_A>:8081` desde otra PC.
@@ -98,7 +98,6 @@ NODE_NAME=equipo-b docker compose -f nodo.yml up -d --scale backend=5    # PC B
 
 ```bash
 ab -n 5000 -c 200 -k -s 60 "http://localhost:8081/cpu?n=50000"
-bash ../scripts/distribucion.sh localhost:8081 1000
 docker stats --no-stream
 ```
 

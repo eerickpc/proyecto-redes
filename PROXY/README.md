@@ -13,7 +13,6 @@ Nginx funciona como proxy inverso: recibe todas las peticiones y las reparte por
 | [`dos-pcs/`](dos-pcs/) | Versión de **dos PCs físicas** (ver su [README](dos-pcs/README.md)) |
 | [`nginx/nginx.conf`](nginx/) | Configuración del proxy inverso; detecta solo las réplicas nuevas o eliminadas |
 | [`backend/app.py`](backend/) | Backend en Python; cada respuesta dice qué contenedor y qué PC la atendió |
-| [`scripts/distribucion.sh`](scripts/) | Hace N peticiones y cuenta cuántas atendió cada réplica |
 | [`panel/index.html`](panel/) | Panel en vivo (`/panel/`): backends por PC, peticiones/s, CPU y memoria de cada uno |
 
 Cada carpeta tiene su propio `README.md` con el detalle de sus archivos.
@@ -36,7 +35,6 @@ En WSL, dentro de `PROXY`, con Docker Desktop abierto:
 docker compose up -d                                   # Nginx + 2 backends + Portainer
 docker compose up -d --scale backend=10                # escalar a 10
 ab -n 5000 -c 200 -k -s 60 "http://localhost:8081/cpu?n=50000"
-bash scripts/distribucion.sh localhost:8081 1000
 docker stats --no-stream
 docker compose down
 ```
